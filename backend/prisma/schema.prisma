@@ -1,0 +1,120 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum LedgerEntryType {
+  CREDIT
+  REPAYMENT
+}
+
+enum ProductUnit {
+  KILOGRAM
+  GRAM
+  LITRE
+  MILLILITRE
+  PIECE
+  PACK
+}
+
+model Customer {
+  id            String        @id @default(uuid()) @db.Uuid
+  name          String        @db.VarChar(120)
+  phone         String?       @unique @db.VarChar(20)
+  notes         String?       @db.Text
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  ledgerEntries LedgerEntry[]
+
+  @@map("customers")
+}
+
+model Product {
+  id          String         @id @default(uuid()) @db.Uuid
+  name        String         @unique @db.VarChar(120)
+  unit        ProductUnit
+  isActive    Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  aliases     ProductAlias[]
+  ledgerItems LedgerItem[]
+
+  @@map("products")
+}
+
+model ProductAlias {
+  id              String   @id @default(uuid()) @db.Uuid
+  alias           String   @db.VarChar(120)
+  normalizedAlias String   @unique @db.VarChar(120)
+  language        String   @default("hi-Latn") @db.VarChar(16)
+  productId       String   @db.Uuid
+  product         Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt       DateTime @default(now())
+
+  @@index([productId])
+  @@map("product_aliases")
+}
+
+model LedgerEntry {
+  id             String          @id @default(uuid()) @db.Uuid
+  type           LedgerEntryType
+  amount         Decimal         @db.Decimal(12, 2)
+  idempotencyKey String          @unique @db.VarChar(128)
+  requestHash    String          @db.Char(64)
+  note           String?         @db.Text
+  occurredAt     DateTime        @default(now())
+  createdAt      DateTime        @default(now())
+  customerId     String          @db.Uuid
+  customer       Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  items          LedgerItem[]
+
+  @@index([customerId, occurredAt])
+  @@index([type, occurredAt])
+  @@map("ledger_entries")
+}
+
+model LedgerItem {
+  id            String      @id @default(uuid()) @db.Uuid
+  quantity      Decimal     @db.Decimal(12, 3)
+  unitPrice     Decimal     @db.Decimal(12, 2)
+  lineTotal     Decimal     @db.Decimal(12, 2)
+  productName   String      @db.VarChar(120)
+  ledgerEntryId String      @db.Uuid
+  productId     String?     @db.Uuid
+  ledgerEntry   LedgerEntry @relation(fields: [ledgerEntryId], references: [id], onDelete: Cascade)
+  product       Product?    @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([ledgerEntryId])
+  @@index([productId])
+  @@map("ledger_items")
+}
+
+model AdminUser {
+  id                  String         @id @default(uuid()) @db.Uuid
+  username            String         @unique @db.VarChar(80)
+  pinHash             String         @db.VarChar(255)
+  failedLoginAttempts Int            @default(0)
+  lockedUntil         DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  sessions            AdminSession[]
+
+  @@map("admin_users")
+}
+
+model AdminSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique @db.VarChar(255)
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+  adminId   String    @db.Uuid
+  admin     AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, expiresAt])
+  @@index([expiresAt])
+  @@map("admin_sessions")
+}
