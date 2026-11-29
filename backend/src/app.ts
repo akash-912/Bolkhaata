@@ -17,14 +17,18 @@ const allowedOrigins = [
     ? []
     : ["http://localhost:5173", "http://127.0.0.1:5173"]),
 ].filter((origin): origin is string => Boolean(origin));
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      callback(null, !origin || allowedOrigins.includes(origin));
-    },
-    credentials: true,
-  }),
-);
+const corsOptions = {
+  origin: (
+    origin: string | undefined,
+    callback: (error: Error | null, allow?: boolean) => void,
+  ) => {
+    callback(null, !origin || allowedOrigins.includes(origin));
+  },
+  credentials: true,
+};
+
+app.use(cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
 app.use(express.json());
 app.use(cookieParser());
 
