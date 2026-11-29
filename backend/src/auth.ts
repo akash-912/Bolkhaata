@@ -1,15 +1,19 @@
-import { createHash, randomBytes } from "node:crypto";
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
 import { rateLimit } from "express-rate-limit";
+import jwt, { JsonWebTokenError } from "jsonwebtoken";
 import { z } from "zod";
 import { prisma } from "./db";
+import { HttpError } from "./errors";
 
 const SHOPKEEPER_USERNAME = "shopkeeper";
 const SESSION_COOKIE = "bolkhaata_session";
-const SESSION_DURATION_MS = 12 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+const SESSION_ISSUER = "bolkhaata";
+const SESSION_AUDIENCE = "bolkhaata-shopkeeper";
+const SESSION_LIFETIME = "12h";
+const SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const PIN_SCHEMA = z.string().regex(/^\d{4,8}$/, "PIN must be 4 to 8 digits");
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -17,18 +21,48 @@ const credentialsSchema = z.object({ pin: PIN_SCHEMA }).strict();
 const cookieOptions = {
   httpOnly: true,
   secure: isProduction,
-  sameSite: isProduction ? ("none" as const) : ("strict" as const),
-  path: "/api",
+  sameSite: isProduction ? ("none" as const) : ("lax" as const),
+  path: "/",
 };
 
-function hashToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+function getSessionSecret(): string {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || Buffer.byteLength(secret, "utf8") < 32) {
+    throw new HttpError(503, "Session authentication is not configured");
+  }
+  return secret;
 }
 
-function setSessionCookie(response: Response, token: string): void {
+function createSessionToken(adminId: string): string {
+  return jwt.sign({}, getSessionSecret(), {
+    algorithm: "HS256",
+    audience: SESSION_AUDIENCE,
+    expiresIn: SESSION_LIFETIME,
+    issuer: SESSION_ISSUER,
+    subject: adminId,
+  });
+}
+
+function verifySessionToken(token: string): string | null {
+  try {
+    const payload = jwt.verify(token, getSessionSecret(), {
+      algorithms: ["HS256"],
+      audience: SESSION_AUDIENCE,
+      issuer: SESSION_ISSUER,
+    });
+    if (typeof payload === "string" || typeof payload.sub !== "string") return null;
+    return payload.sub;
+  } catch (error) {
+    if (error instanceof JsonWebTokenError) return null;
+    throw error;
+  }
+}
+
+function setSessionCookie(response: Response, adminId: string): void {
+  const token = createSessionToken(adminId);
   response.cookie(SESSION_COOKIE, token, {
     ...cookieOptions,
-    maxAge: SESSION_DURATION_MS,
+    maxAge: SESSION_MAX_AGE_MS,
   });
 }
 
@@ -36,19 +70,8 @@ function clearSessionCookie(response: Response): void {
   response.clearCookie(SESSION_COOKIE, cookieOptions);
 }
 
-async function createSession(adminId: string, response: Response): Promise<void> {
-  const token = randomBytes(32).toString("base64url");
-  const expiresAt = new Date(Date.now() + SESSION_DURATION_MS);
-
-  await prisma.adminSession.create({
-    data: {
-      adminId,
-      tokenHash: hashToken(token),
-      expiresAt,
-    },
-  });
-
-  setSessionCookie(response, token);
+function createSession(adminId: string, response: Response): void {
+  setSessionCookie(response, adminId);
 }
 
 export const authRouter = Router();
@@ -69,17 +92,11 @@ authRouter.get("/status", async (request, response) => {
   });
 
   let authenticated = false;
-  const token = request.cookies[SESSION_COOKIE] as string | undefined;
-  if (admin && token) {
-    const session = await prisma.adminSession.findFirst({
-      where: {
-        adminId: admin.id,
-        tokenHash: hashToken(token),
-        expiresAt: { gt: new Date() },
-      },
-      select: { id: true },
-    });
-    authenticated = session !== null;
+  const token = request.cookies?.[SESSION_COOKIE];
+  if (admin && typeof token === "string") {
+    const subject = verifySessionToken(token);
+    authenticated = subject === admin.id;
+    if (!authenticated) clearSessionCookie(response);
   }
 
   response.setHeader("Cache-Control", "no-store");
@@ -108,7 +125,7 @@ authRouter.post("/setup", async (request, response) => {
       data: { username: SHOPKEEPER_USERNAME, pinHash },
       select: { id: true },
     });
-    await createSession(admin.id, response);
+    createSession(admin.id, response);
     response.status(201).json({ authenticated: true });
   } catch (error) {
     if (
@@ -175,16 +192,11 @@ authRouter.post("/login", loginRateLimit, async (request, response) => {
     where: { id: admin.id },
     data: { failedLoginAttempts: 0, lockedUntil: null },
   });
-  await prisma.adminSession.deleteMany({ where: { expiresAt: { lte: now } } });
-  await createSession(admin.id, response);
+  createSession(admin.id, response);
   response.json({ authenticated: true });
 });
 
-authRouter.post("/logout", async (request, response) => {
-  const token = request.cookies[SESSION_COOKIE] as string | undefined;
-  if (token) {
-    await prisma.adminSession.deleteMany({ where: { tokenHash: hashToken(token) } });
-  }
+authRouter.post("/logout", (_request, response) => {
   clearSessionCookie(response);
   response.status(204).end();
 });
@@ -192,23 +204,15 @@ authRouter.post("/logout", async (request, response) => {
 export async function requireAuth(
   request: Request,
   response: Response,
-  next: (error?: unknown) => void,
+  next: NextFunction,
 ): Promise<void> {
-  const token = request.cookies[SESSION_COOKIE] as string | undefined;
-  if (!token) {
+  const token = request.cookies?.[SESSION_COOKIE];
+  if (typeof token !== "string") {
     response.status(401).json({ error: "Authentication required" });
     return;
   }
 
-  const session = await prisma.adminSession.findFirst({
-    where: {
-      tokenHash: hashToken(token),
-      expiresAt: { gt: new Date() },
-    },
-    select: { id: true },
-  });
-
-  if (!session) {
+  if (!verifySessionToken(token)) {
     clearSessionCookie(response);
     response.status(401).json({ error: "Authentication required" });
     return;
