@@ -11,12 +11,13 @@ const SESSION_DURATION_MS = 12 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 const PIN_SCHEMA = z.string().regex(/^\d{4,8}$/, "PIN must be 4 to 8 digits");
+const isProduction = process.env.NODE_ENV === "production";
 
 const credentialsSchema = z.object({ pin: PIN_SCHEMA }).strict();
 const cookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "strict" as const,
+  secure: isProduction,
+  sameSite: isProduction ? ("none" as const) : ("strict" as const),
   path: "/api",
 };
 

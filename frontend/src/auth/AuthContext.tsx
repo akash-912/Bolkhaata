@@ -1,4 +1,3 @@
-import axios from "axios";
 import {
   createContext,
   useCallback,
@@ -8,6 +7,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import axios from "axios";
+import { api } from "../api";
 
 type AuthState = "loading" | "setup_required" | "locked" | "authenticated";
 
@@ -22,11 +23,6 @@ interface AuthStatusResponse {
   setupRequired: boolean;
   authenticated: boolean;
 }
-
-const api = axios.create({
-  baseURL: "/api",
-  withCredentials: true,
-});
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 

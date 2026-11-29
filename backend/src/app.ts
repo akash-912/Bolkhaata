@@ -1,6 +1,7 @@
 import express from "express";
 import cookieParser from "cookie-parser";
 import { z } from "zod";
+import cors from "cors";
 import { authRouter, requireAuth } from "./auth";
 import { errorHandler } from "./errors";
 import { customerRoutes } from "./routes/customerRoutes";
@@ -9,6 +10,21 @@ import { voiceRoutes } from "./ai/voiceRoutes";
 
 const app = express();
 
+app.set("trust proxy", 1);
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  ...(process.env.NODE_ENV === "production"
+    ? []
+    : ["http://localhost:5173", "http://127.0.0.1:5173"]),
+].filter((origin): origin is string => Boolean(origin));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      callback(null, !origin || allowedOrigins.includes(origin));
+    },
+    credentials: true,
+  }),
+);
 app.use(express.json());
 app.use(cookieParser());
 
